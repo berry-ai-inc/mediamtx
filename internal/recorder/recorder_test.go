@@ -139,7 +139,7 @@ func TestRecorder(t *testing.T) {
 				strm := &stream.Stream{
 					OrigDesc:          desc,
 					WriteQueueSize:    512,
-					RTPMaxPayloadSize: 1450,
+					UDPMaxPayloadSize: 1462,
 					Parent:            test.NilLogger,
 				}
 				err := strm.Initialize()
@@ -491,7 +491,7 @@ func TestRecorderFMP4NegativeInitialDTS(t *testing.T) {
 	strm := &stream.Stream{
 		OrigDesc:          desc,
 		WriteQueueSize:    512,
-		RTPMaxPayloadSize: 1450,
+		UDPMaxPayloadSize: 1462,
 		Parent:            test.NilLogger,
 	}
 	err := strm.Initialize()
@@ -575,7 +575,7 @@ func TestRecorderFMP4H264RecoveryPoint(t *testing.T) {
 			0x04, 0x00, 0x00, 0x03, 0x00, 0xf0, 0x3c, 0x60,
 			0xc6, 0x58,
 		},
-		PPS: []byte{0x08, 0x06, 0x07, 0x08},
+		PPS: []byte{0x68, 0xce, 0x3c, 0x80},
 	}
 
 	desc := &description.Session{Medias: []*description.Media{{
@@ -586,7 +586,7 @@ func TestRecorderFMP4H264RecoveryPoint(t *testing.T) {
 	strm := &stream.Stream{
 		OrigDesc:          desc,
 		WriteQueueSize:    512,
-		RTPMaxPayloadSize: 1450,
+		UDPMaxPayloadSize: 1462,
 		Parent:            test.NilLogger,
 	}
 	err := strm.Initialize()
@@ -673,7 +673,7 @@ func TestRecorderFMP4VP9Size(t *testing.T) {
 	strm := &stream.Stream{
 		OrigDesc:          desc,
 		WriteQueueSize:    512,
-		RTPMaxPayloadSize: 1450,
+		UDPMaxPayloadSize: 1462,
 		Parent:            test.NilLogger,
 	}
 	err := strm.Initialize()
@@ -756,7 +756,7 @@ func TestRecorderFMP4MPEG1AudioDuration(t *testing.T) {
 	strm := &stream.Stream{
 		OrigDesc:          desc,
 		WriteQueueSize:    512,
-		RTPMaxPayloadSize: 1450,
+		UDPMaxPayloadSize: 1462,
 		Parent:            test.NilLogger,
 	}
 	err := strm.Initialize()
@@ -840,7 +840,7 @@ func TestRecorderMPEGTSOpusChannelCount(t *testing.T) {
 			strm := &stream.Stream{
 				OrigDesc:          desc,
 				WriteQueueSize:    512,
-				RTPMaxPayloadSize: 1450,
+				UDPMaxPayloadSize: 1462,
 				Parent:            test.NilLogger,
 			}
 			err := strm.Initialize()
@@ -927,7 +927,7 @@ func TestRecorderFMP4NegativeDTSDiff(t *testing.T) {
 	strm := &stream.Stream{
 		OrigDesc:          desc,
 		WriteQueueSize:    512,
-		RTPMaxPayloadSize: 1450,
+		UDPMaxPayloadSize: 1462,
 		Parent:            test.NilLogger,
 	}
 	err := strm.Initialize()
@@ -1030,7 +1030,7 @@ func TestRecorderFMP4TimestampJump(t *testing.T) {
 	strm := &stream.Stream{
 		OrigDesc:          desc,
 		WriteQueueSize:    512,
-		RTPMaxPayloadSize: 1450,
+		UDPMaxPayloadSize: 1462,
 		Parent:            test.NilLogger,
 	}
 	err := strm.Initialize()
@@ -1139,7 +1139,7 @@ func TestRecorderSkipTracksPartial(t *testing.T) {
 			strm := &stream.Stream{
 				OrigDesc:          desc,
 				WriteQueueSize:    512,
-				RTPMaxPayloadSize: 1450,
+				UDPMaxPayloadSize: 1462,
 				Parent:            test.NilLogger,
 			}
 			err := strm.Initialize()
@@ -1207,7 +1207,7 @@ func TestRecorderSkipTracksFull(t *testing.T) {
 			strm := &stream.Stream{
 				OrigDesc:          desc,
 				WriteQueueSize:    512,
-				RTPMaxPayloadSize: 1450,
+				UDPMaxPayloadSize: 1462,
 				Parent:            test.NilLogger,
 			}
 			err := strm.Initialize()
@@ -1277,7 +1277,7 @@ func TestRecorderFMP4SegmentSwitch(t *testing.T) {
 	strm := &stream.Stream{
 		OrigDesc:          desc,
 		WriteQueueSize:    512,
-		RTPMaxPayloadSize: 1450,
+		UDPMaxPayloadSize: 1462,
 		Parent:            test.NilLogger,
 	}
 	err := strm.Initialize()
@@ -1407,7 +1407,7 @@ func TestRecorderTimeDriftDetector(t *testing.T) {
 			strm := &stream.Stream{
 				OrigDesc:          desc,
 				WriteQueueSize:    512,
-				RTPMaxPayloadSize: 1450,
+				UDPMaxPayloadSize: 1462,
 				Parent:            test.NilLogger,
 			}
 			err := strm.Initialize()
