@@ -2,6 +2,7 @@
 package controlmessage
 
 import (
+	"encoding/binary"
 	"fmt"
 	"io"
 
@@ -11,22 +12,21 @@ import (
 
 // Message is a control message.
 // spec:
-// - draft-16/17, section 9
+// - draft-17, section 9
 // - draft-18/19/20, section 10
 // - draft-21/22, section 9
 type Message interface {
 	// Marshal encodes the message to bytes.
-	Marshal(versio version.Version) []byte
+	Marshal(ver version.Version) ([]byte, error)
 	String() string
 
-	isMessage()
-	unmarshal(buf []byte, version version.Version) error
+	unmarshal(buf []byte, ver version.Version) error
 }
 
 // Read reads a Message from a Reader.
-func Read(r io.Reader, version version.Version) (Message, error) {
+func Read(r io.Reader, ver version.Version) (Message, error) {
 	var t varint.Varint
-	if err := t.Read(r); err != nil {
+	if err := t.Read(r, ver); err != nil {
 		return nil, err
 	}
 
@@ -35,7 +35,7 @@ func Read(r io.Reader, version version.Version) (Message, error) {
 	if err != nil {
 		return nil, err
 	}
-	length := uint16(lenBuf[0])<<8 | uint16(lenBuf[1])
+	length := binary.BigEndian.Uint16(lenBuf[:])
 
 	payload := make([]byte, length)
 	_, err = io.ReadFull(r, payload)
@@ -48,10 +48,6 @@ func Read(r io.Reader, version version.Version) (Message, error) {
 	switch t {
 	case typeSetup:
 		m = &Setup{}
-	case typeClientSetup:
-		m = &ClientSetup{}
-	case typeServerSetup:
-		m = &ServerSetup{}
 	case typeSubscribe:
 		m = &Subscribe{}
 	case typeSubscribeOk:
@@ -70,7 +66,7 @@ func Read(r io.Reader, version version.Version) (Message, error) {
 		return nil, fmt.Errorf("unknown message type: 0x%x", t)
 	}
 
-	err = m.unmarshal(payload, version)
+	err = m.unmarshal(payload, ver)
 	if err != nil {
 		return nil, err
 	}
@@ -78,14 +74,22 @@ func Read(r io.Reader, version version.Version) (Message, error) {
 	return m, nil
 }
 
-func marshalTypeAndPayloadSizeSize(typ varint.Varint) int {
-	return typ.MarshalSize() + 2
+func marshalTypeAndPayloadSizeSize(typ varint.Varint, ver version.Version) int {
+	return typ.MarshalSize(ver) + 2
 }
 
-func marshalTypeAndPayloadSize(typ varint.Varint, payloadSize int, buf []byte) int {
-	n := typ.MarshalTo(buf)
-	buf[n] = byte(payloadSize >> 8)
-	buf[n+1] = byte(payloadSize)
+func marshalTypeAndPayloadSize(typ varint.Varint, payloadSize int, buf []byte, ver version.Version) (int, error) {
+	if payloadSize > 0xFFFF {
+		return 0, fmt.Errorf("payload too big: %d", payloadSize)
+	}
+
+	n, err := typ.MarshalTo(buf, ver)
+	if err != nil {
+		return 0, err
+	}
+
+	binary.BigEndian.PutUint16(buf[n:], uint16(payloadSize))
 	n += 2
-	return n
+
+	return n, nil
 }

@@ -3,7 +3,6 @@ package moq
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/url"
 	"sync"
@@ -25,7 +24,6 @@ import (
 type parent interface {
 	logger.Writer
 	SetReady(req defs.PathSourceStaticSetReadyReq) defs.PathSourceStaticSetReadyRes
-	SetNotReady(req defs.PathSourceStaticSetNotReadyReq)
 }
 
 // Source is a MoQ static source.
@@ -151,9 +149,9 @@ func (s *Source) Run(params defs.StaticSourceRunParams) error {
 	}
 
 	var cat catalog.Catalog
-	err = json.Unmarshal(objs[0].Payload, &cat)
+	err = cat.Unmarshal(objs[0].Payload)
 	if err != nil {
-		return fmt.Errorf("failed to parse catalog JSON: %w", err)
+		return err
 	}
 
 	var subStream *stream.SubStream
@@ -170,8 +168,6 @@ func (s *Source) Run(params defs.StaticSourceRunParams) error {
 	if res.Err != nil {
 		return res.Err
 	}
-	defer s.Parent.SetNotReady(defs.PathSourceStaticSetNotReadyReq{})
-
 	subStream = res.SubStream
 
 	orchestrator := &reorderer.Orchestrator{Parent: s}

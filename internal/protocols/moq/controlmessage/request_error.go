@@ -11,7 +11,6 @@ const typeRequestError varint.Varint = 0x05
 
 // RequestErrorCode is a code of REQUEST_ERROR.
 // spec:
-// - draft-16, section 13.4.2
 // - draft-17, section 14.5.2
 // - draft-18, section 15.10.2
 // - draft-19/20, section 15.11.2
@@ -19,7 +18,6 @@ const typeRequestError varint.Varint = 0x05
 type RequestErrorCode uint64
 
 // spec:
-// - draft-16, section 13.4.2
 // - draft-17, section 14.5.2
 // - draft-18, section 15.10.2
 // - draft-19/20, section 15.11.2
@@ -33,7 +31,6 @@ const (
 
 // RequestError is the REQUEST_ERROR control message.
 // spec:
-// - draft-16, section 9.8
 // - draft-17, section 9.7
 // - draft-18/19/20, section 10.6.2
 // - draft-21/22, section 9.4.2
@@ -42,15 +39,13 @@ type RequestError struct {
 	Reason string
 }
 
-func (*RequestError) isMessage() {}
-
 func (m RequestError) String() string {
 	return fmt.Sprintf("REQUEST_ERROR code=%d reason=%s", m.Code, m.Reason)
 }
 
-func (m *RequestError) unmarshal(buf []byte, _ version.Version) error {
+func (m *RequestError) unmarshal(buf []byte, ver version.Version) error {
 	var code varint.Varint
-	n, err := code.Unmarshal(buf)
+	n, err := code.Unmarshal(buf, ver)
 	if err != nil {
 		return err
 	}
@@ -59,14 +54,14 @@ func (m *RequestError) unmarshal(buf []byte, _ version.Version) error {
 	m.Code = RequestErrorCode(code)
 
 	var retry varint.Varint
-	n, err = retry.Unmarshal(buf)
+	n, err = retry.Unmarshal(buf, ver)
 	if err != nil {
 		return err
 	}
 	buf = buf[n:]
 
 	var l varint.Varint
-	n, err = l.Unmarshal(buf)
+	n, err = l.Unmarshal(buf, ver)
 	if err != nil {
 		return err
 	}
@@ -81,30 +76,44 @@ func (m *RequestError) unmarshal(buf []byte, _ version.Version) error {
 	return nil
 }
 
-func (m RequestError) marshalSize() int {
-	payloadSize := varint.Varint(m.Code).MarshalSize() + 1 +
-		varint.Varint(len(m.Reason)).MarshalSize() + len(m.Reason)
-
-	return marshalTypeAndPayloadSizeSize(typeRequestError) + payloadSize
+func (m RequestError) payloadSize(ver version.Version) int {
+	return varint.Varint(m.Code).MarshalSize(ver) + 1 +
+		varint.Varint(len(m.Reason)).MarshalSize(ver) + len(m.Reason)
 }
 
-func (m RequestError) marshalTo(buf []byte) int {
-	payloadSize := varint.Varint(m.Code).MarshalSize() + 1 +
-		varint.Varint(len(m.Reason)).MarshalSize() + len(m.Reason)
+func (m RequestError) marshalSize(ver version.Version) int {
+	return marshalTypeAndPayloadSizeSize(typeRequestError, ver) + m.payloadSize(ver)
+}
 
-	n := marshalTypeAndPayloadSize(typeRequestError, payloadSize, buf)
+func (m RequestError) marshalTo(buf []byte, ver version.Version) (int, error) {
+	var k int
+	n, err := marshalTypeAndPayloadSize(typeRequestError, m.payloadSize(ver), buf, ver)
+	if err != nil {
+		return 0, err
+	}
 
-	n += varint.Varint(m.Code).MarshalTo(buf[n:])
+	k, err = varint.Varint(m.Code).MarshalTo(buf[n:], ver)
+	if err != nil {
+		return 0, err
+	}
+	n += k
 	buf[n] = 0x00
 	n++
-	n += varint.Varint(len(m.Reason)).MarshalTo(buf[n:])
+	k, err = varint.Varint(len(m.Reason)).MarshalTo(buf[n:], ver)
+	if err != nil {
+		return 0, err
+	}
+	n += k
 	n += copy(buf[n:], m.Reason)
-	return n
+	return n, nil
 }
 
 // Marshal implements Message.
-func (m RequestError) Marshal(_ version.Version) []byte {
-	buf := make([]byte, m.marshalSize())
-	m.marshalTo(buf)
-	return buf
+func (m RequestError) Marshal(ver version.Version) ([]byte, error) {
+	buf := make([]byte, m.marshalSize(ver))
+	_, err := m.marshalTo(buf, ver)
+	if err != nil {
+		return nil, err
+	}
+	return buf, nil
 }

@@ -5,7 +5,6 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -77,19 +76,6 @@ func (l *logRecorder) contains(substr string) bool {
 func performWTSetup(ctx context.Context, t *testing.T, sx *webtransport.Session, versio version.Version) {
 	t.Helper()
 
-	if versio == version.Draft16 {
-		setupBidi, err := sx.OpenStreamSync(ctx)
-		require.NoError(t, err)
-
-		_, err = setupBidi.Write(controlmessage.ClientSetup(controlmessage.Setup{}).Marshal(version.Draft16))
-		require.NoError(t, err)
-
-		setupMsg, err := controlmessage.Read(setupBidi, version.Draft16)
-		require.NoError(t, err)
-		require.Equal(t, &controlmessage.ServerSetup{}, setupMsg)
-		return
-	}
-
 	setupStream, err := sx.AcceptUniStream(ctx)
 	require.NoError(t, err)
 
@@ -100,7 +86,9 @@ func performWTSetup(ctx context.Context, t *testing.T, sx *webtransport.Session,
 	clientSetup, err := sx.OpenUniStreamSync(ctx)
 	require.NoError(t, err)
 
-	_, err = clientSetup.Write(controlmessage.Setup{}.Marshal(versio))
+	marshaled2, err := controlmessage.Setup{}.Marshal(versio)
+	require.NoError(t, err)
+	_, err = clientSetup.Write(marshaled2)
 	require.NoError(t, err)
 }
 
@@ -255,11 +243,6 @@ func TestServer(t *testing.T) {
 		catalogName     string
 	}{
 		{
-			name:            "draft-16",
-			clientProtocols: []version.Version{version.Draft16},
-			expectedVersion: version.Draft16,
-		},
-		{
 			name:            "draft-17",
 			clientProtocols: []version.Version{version.Draft17},
 			expectedVersion: version.Draft17,
@@ -296,7 +279,7 @@ func TestServer(t *testing.T) {
 		},
 		{
 			name:            "highest-preferred",
-			clientProtocols: []version.Version{version.Draft16, version.Draft17, version.Draft18, version.Draft19},
+			clientProtocols: []version.Version{version.Draft17, version.Draft18, version.Draft19},
 			expectedVersion: version.Draft19,
 		},
 		{
@@ -489,10 +472,13 @@ func TestServerWebTransportSubscriptionControlStreamLifetime(t *testing.T) {
 		bidi, openErr := sx.OpenStreamSync(ctx)
 		require.NoError(t, openErr)
 
-		_, writeErr := bidi.Write(controlmessage.Subscribe{
+		marshaled3, marshalErr := controlmessage.Subscribe{
 			RequestID: requestID,
 			TrackName: trackName,
-		}.Marshal(version.Draft19))
+		}.Marshal(version.Draft19)
+		require.NoError(t, marshalErr)
+
+		_, writeErr := bidi.Write(marshaled3)
 		require.NoError(t, writeErr)
 
 		msg, readErr := controlmessage.Read(bidi, version.Draft19)
@@ -509,10 +495,10 @@ func TestServerWebTransportSubscriptionControlStreamLifetime(t *testing.T) {
 	require.NoError(t, err)
 
 	var catalogHeader subgroup.Header
-	err = catalogHeader.Read(catalogDataStream)
+	err = catalogHeader.Read(catalogDataStream, version.Draft19)
 	require.NoError(t, err)
 	var catalogObjs subgroup.Objects
-	err = catalogObjs.Read(catalogDataStream, &catalogHeader)
+	err = catalogObjs.Read(catalogDataStream, &catalogHeader, version.Draft19)
 	require.NoError(t, err)
 
 	var cat catalog.Catalog
@@ -538,9 +524,9 @@ func TestServerWebTransportSubscriptionControlStreamLifetime(t *testing.T) {
 		require.NoError(t, acceptErr)
 
 		var frameSG receivedSubGroup
-		readErr := frameSG.header.Read(frameStream)
+		readErr := frameSG.header.Read(frameStream, version.Draft19)
 		require.NoError(t, readErr)
-		readErr = frameSG.objects.Read(frameStream, &frameSG.header)
+		readErr = frameSG.objects.Read(frameStream, &frameSG.header, version.Draft19)
 		require.NoError(t, readErr)
 		return frameSG
 	}
@@ -563,9 +549,9 @@ func TestServerNativeQUICSubscribe(t *testing.T) {
 		catalogName     string
 	}{
 		{
-			name:            "draft-16",
-			clientProtocols: []version.Version{version.Draft16},
-			expectedVersion: version.Draft16,
+			name:            "draft-17",
+			clientProtocols: []version.Version{version.Draft17},
+			expectedVersion: version.Draft17,
 		},
 		{
 			name:            "draft-20",
@@ -693,7 +679,7 @@ func TestServerNativeQUICSubscribe(t *testing.T) {
 }
 
 func TestServerNativeQUICSetupStream(t *testing.T) {
-	for _, ca := range []version.Version{version.Draft16, version.Draft22} {
+	for _, ca := range []version.Version{version.Draft17, version.Draft22} {
 		t.Run(ca.String(), func(t *testing.T) {
 			pm := &test.PathManager{
 				FindPathConfImpl: func(_ defs.PathFindPathConfReq) (*defs.PathFindPathConfRes, error) {
@@ -731,51 +717,27 @@ func TestServerNativeQUICSetupStream(t *testing.T) {
 			require.NoError(t, err)
 			defer c.CloseWithError(0, "") //nolint:errcheck
 
-			var setupReader interface {
-				io.Reader
-				SetReadDeadline(time.Time) error
-			}
-			var setupWriter io.Closer
+			w, err := c.OpenUniStreamSync(ctx)
+			require.NoError(t, err)
+			marshaled6, err := controlmessage.Setup{Path: "/teststream"}.Marshal(ca)
+			require.NoError(t, err)
+			_, err = w.Write(marshaled6)
+			require.NoError(t, err)
 
-			if ca == version.Draft16 {
-				var bidi *quic.Stream
-				bidi, err = c.OpenStreamSync(ctx)
-				require.NoError(t, err)
-				_, err = bidi.Write(controlmessage.ClientSetup{Path: "/teststream"}.Marshal(ca))
-				require.NoError(t, err)
+			r, err := c.AcceptUniStream(ctx)
+			require.NoError(t, err)
 
-				var msg controlmessage.Message
-				msg, err = controlmessage.Read(bidi, ca)
-				require.NoError(t, err)
-				require.Equal(t, &controlmessage.ServerSetup{}, msg)
-				setupReader = bidi
-				setupWriter = bidi
-			} else {
-				var w *quic.SendStream
-				w, err = c.OpenUniStreamSync(ctx)
-				require.NoError(t, err)
-				_, err = w.Write(controlmessage.Setup{Path: "/teststream"}.Marshal(ca))
-				require.NoError(t, err)
-
-				var r *quic.ReceiveStream
-				r, err = c.AcceptUniStream(ctx)
-				require.NoError(t, err)
-
-				var msg controlmessage.Message
-				msg, err = controlmessage.Read(r, ca)
-				require.NoError(t, err)
-				require.Equal(t, &controlmessage.Setup{}, msg)
-				setupReader = r
-				setupWriter = w
-			}
+			msg, err := controlmessage.Read(r, ca)
+			require.NoError(t, err)
+			require.Equal(t, &controlmessage.Setup{}, msg)
 
 			// the SETUP stream must stay open for the whole session.
-			setupReader.SetReadDeadline(time.Now().Add(200 * time.Millisecond)) //nolint:errcheck
-			_, err = setupReader.Read(make([]byte, 1))
+			r.SetReadDeadline(time.Now().Add(200 * time.Millisecond)) //nolint:errcheck
+			_, err = r.Read(make([]byte, 1))
 			require.ErrorIs(t, err, os.ErrDeadlineExceeded)
 
 			// closing the SETUP stream must terminate the session.
-			setupWriter.Close() //nolint:errcheck
+			w.Close() //nolint:errcheck
 
 			select {
 			case <-c.Context().Done():
@@ -1082,7 +1044,7 @@ func TestServerAuthError(t *testing.T) {
 					catalogBidi, err = sx.OpenStreamSync(ctx)
 					require.NoError(t, err)
 
-					_, err = catalogBidi.Write(controlmessage.Subscribe{
+					marshaled7, marshalErr := controlmessage.Subscribe{
 						RequestID: 1,
 						TrackName: "catalog",
 						Parameters: parameter.Parameters{
@@ -1092,7 +1054,10 @@ func TestServerAuthError(t *testing.T) {
 								TokenValue: []byte("Basic bXl1c2VyOm15cGFzcw=="),
 							},
 						},
-					}.Marshal(version.Draft19))
+					}.Marshal(version.Draft19)
+					require.NoError(t, marshalErr)
+
+					_, err = catalogBidi.Write(marshaled7)
 					require.NoError(t, err)
 
 					var msg controlmessage.Message
@@ -1122,7 +1087,13 @@ func TestServerAuthError(t *testing.T) {
 
 					catalogHeader := subgroup.Header{IsFirstObject: true, TrackAlias: 0, GroupID: 0}
 					catalogObjs := subgroup.Objects{{Payload: cat}}
-					_, err = catalogData.Write(append(catalogHeader.Marshal(), catalogObjs.Marshal(&catalogHeader)...))
+					var marshaled9 []byte
+					marshaled9, err = catalogHeader.Marshal(version.Draft19)
+					require.NoError(t, err)
+					var marshaled8 []byte
+					marshaled8, err = catalogObjs.Marshal(&catalogHeader, version.Draft19)
+					require.NoError(t, err)
+					_, err = catalogData.Write(append(marshaled9, marshaled8...))
 					require.NoError(t, err)
 					catalogData.Close() //nolint:errcheck
 
@@ -1130,7 +1101,7 @@ func TestServerAuthError(t *testing.T) {
 					catalogBidi, err = sx.OpenStreamSync(ctx)
 					require.NoError(t, err)
 
-					_, err = catalogBidi.Write(controlmessage.Publish{
+					marshaled10, marshalErr := controlmessage.Publish{
 						RequestID:  1,
 						TrackName:  "catalog",
 						TrackAlias: 0,
@@ -1141,7 +1112,10 @@ func TestServerAuthError(t *testing.T) {
 								TokenValue: []byte("Basic bXl1c2VyOm15cGFzcw=="),
 							},
 						},
-					}.Marshal(version.Draft19))
+					}.Marshal(version.Draft19)
+					require.NoError(t, marshalErr)
+
+					_, err = catalogBidi.Write(marshaled10)
 					require.NoError(t, err)
 
 					var msg controlmessage.Message
@@ -1209,7 +1183,7 @@ func TestServerNonDefaultParametersReachReader(t *testing.T) {
 		{version.Draft22, []byte{0x21, 0x05}},
 		{version.Draft22, []byte{0x23, 0x00}},
 		{version.Draft22, []byte{0x35, 0x01}},
-		{version.Draft22, []byte{0x23, 0x02, 0x01, 0x02}},
+		{version.Draft22, []byte{0x23, 0x02, 0x0a, 0x02}},
 	} {
 		t.Run(ca.version.String()+fmt.Sprintf("-%x", ca.filter), func(t *testing.T) {
 			var readerCalled atomic.Bool
@@ -1264,9 +1238,76 @@ func TestServerNonDefaultParametersReachReader(t *testing.T) {
 	}
 }
 
-func TestServerErrorTooManyTracks(t *testing.T) {
-	serverCertFile := test.CreateTempFile(t, test.TLSCertPub)
-	serverKeyFile := test.CreateTempFile(t, test.TLSCertKey)
+func TestServerForbiddenParameter(t *testing.T) {
+	s := &moq.Server{
+		HTTP2Address: "127.0.0.1:0",
+		HTTP3Address: "127.0.0.1:19896",
+		QUICAddress:  "127.0.0.1:0",
+		ServerCert:   test.CreateTempFile(t, test.TLSCertPub),
+		ServerKey:    test.CreateTempFile(t, test.TLSCertKey),
+		ReadTimeout:  conf.Duration(3 * time.Second),
+		WriteTimeout: conf.Duration(3 * time.Second),
+		PathManager: &test.PathManager{AddReaderImpl: func(_ defs.PathAddReaderReq) (*defs.PathAddReaderRes, error) {
+			return nil, fmt.Errorf("reader unavailable")
+		}},
+		Parent: test.NilLogger,
+	}
+	require.NoError(t, s.Initialize())
+	defer s.Close()
+
+	for _, ver := range version.List {
+		for _, ca := range []struct {
+			name  string
+			since version.Version
+			param parameter.Parameter
+		}{
+			{"top-level", version.Draft17, &parameter.Expires{Value: 5}},
+			{"nested", version.Draft20, &parameter.FillParameters{
+				Parameters: parameter.Parameters{&parameter.Expires{Value: 5}},
+			}},
+		} {
+			if ver < ca.since {
+				continue
+			}
+
+			t.Run(ver.String()+"/"+ca.name, func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+				defer cancel()
+				d := &webtransport.Transport{
+					TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, //nolint:gosec
+					QUICConfig: &quic.Config{
+						EnableDatagrams:                  true,
+						EnableStreamResetPartialDelivery: true,
+					},
+					ApplicationProtocols: []string{ver.String()},
+				}
+				defer d.Close() //nolint:errcheck
+				res, sx, err := d.Dial(ctx, "https://127.0.0.1:19896/teststream", nil)
+				require.NoError(t, err)
+				defer res.Body.Close()         //nolint:errcheck
+				defer sx.CloseWithError(0, "") //nolint:errcheck
+				performWTSetup(ctx, t, sx, ver)
+
+				bidi, err := sx.OpenStreamSync(ctx)
+				require.NoError(t, err)
+				defer bidi.Close() //nolint:errcheck
+				buf, err := (controlmessage.Subscribe{
+					TrackName:  "catalog",
+					Parameters: parameter.Parameters{ca.param},
+				}).Marshal(ver)
+				require.NoError(t, err)
+				_, err = bidi.Write(buf)
+				require.NoError(t, err)
+
+				_, acceptErr := sx.AcceptStream(ctx)
+				require.ErrorIs(t, acceptErr, &webtransport.SessionError{Remote: true, ErrorCode: 0x3})
+			})
+		}
+	}
+}
+
+func TestServerCatalogLimits(t *testing.T) {
+	const maxCatalogSize = 128 * 1024
 
 	var addPublisherCalled atomic.Bool
 	pm := &test.PathManager{
@@ -1276,39 +1317,19 @@ func TestServerErrorTooManyTracks(t *testing.T) {
 		},
 	}
 
-	parent := &logRecorder{}
 	s := &moq.Server{
-		HTTP2Address:   "127.0.0.1:19895",
-		HTTP3Address:   "127.0.0.1:19896",
-		QUICAddress:    "127.0.0.1:19897",
-		ServerCert:     serverCertFile,
-		ServerKey:      serverKeyFile,
-		AllowOrigins:   []string{"*"},
-		TrustedProxies: conf.IPNetworks{},
-		ReadTimeout:    conf.Duration(10 * time.Second),
-		WriteTimeout:   conf.Duration(10 * time.Second),
-		PathManager:    pm,
-		Parent:         parent,
+		HTTP2Address: "127.0.0.1:0",
+		HTTP3Address: "127.0.0.1:19896",
+		QUICAddress:  "127.0.0.1:0",
+		ServerCert:   test.CreateTempFile(t, test.TLSCertPub),
+		ServerKey:    test.CreateTempFile(t, test.TLSCertKey),
+		ReadTimeout:  conf.Duration(10 * time.Second),
+		WriteTimeout: conf.Duration(10 * time.Second),
+		PathManager:  pm,
+		Parent:       test.NilLogger,
 	}
-	err := s.Initialize()
-	require.NoError(t, err)
+	require.NoError(t, s.Initialize())
 	defer s.Close()
-
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-
-	u, err := url.Parse("moqt://127.0.0.1:19896/teststream")
-	require.NoError(t, err)
-
-	client := &protomoq.Client{
-		URL:       u,
-		Transport: conf.MoQTransportWebTransport,
-		TLSConfig: &tls.Config{InsecureSkipVerify: true}, //nolint:gosec
-		Log:       test.NilLogger,
-	}
-	err = client.Initialize(ctx)
-	require.NoError(t, err)
-	defer client.Close()
 
 	tracks := make([]catalog.Track, 51)
 	for i := range tracks {
@@ -1319,20 +1340,47 @@ func TestServerErrorTooManyTracks(t *testing.T) {
 			Codec:     "avc3.640028",
 		}
 	}
-
 	cat, err := json.Marshal(catalog.Catalog{Version: 1, Tracks: tracks})
 	require.NoError(t, err)
 
-	err = client.WriteSubGroup(ctx, 0, 0, nil, cat)
-	require.NoError(t, err)
+	for _, ca := range []struct {
+		name    string
+		payload []byte
+		wantErr string
+	}{
+		{
+			name:    "too many tracks at size limit",
+			payload: append(cat, strings.Repeat(" ", maxCatalogSize-len(cat))...),
+			wantErr: "too many catalog tracks: 51",
+		},
+		{
+			name:    "oversized malformed JSON",
+			payload: []byte(strings.Repeat(" ", maxCatalogSize+1)),
+			wantErr: "catalog payload too large: 131073",
+		},
+	} {
+		t.Run(ca.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
 
-	err = client.Publish(ctx, "catalog", 0, nil)
-	require.Error(t, err)
+			var u *url.URL
+			u, err = url.Parse("moqt://" + s.HTTP3Address + "/teststream")
+			require.NoError(t, err)
 
-	require.Eventually(t, func() bool {
-		return parent.contains("too many catalog tracks: 51")
-	}, time.Second, 50*time.Millisecond)
-	require.False(t, addPublisherCalled.Load())
+			client := &protomoq.Client{
+				URL:       u,
+				Transport: conf.MoQTransportWebTransport,
+				TLSConfig: &tls.Config{InsecureSkipVerify: true}, //nolint:gosec
+				Log:       test.NilLogger,
+			}
+			require.NoError(t, client.Initialize(ctx))
+			defer client.Close()
+
+			require.NoError(t, client.WriteSubGroup(ctx, 0, 0, nil, ca.payload))
+			require.EqualError(t, client.Publish(ctx, "catalog", 0, nil), "publish failed: "+ca.wantErr)
+			require.False(t, addPublisherCalled.Load())
+		})
+	}
 }
 
 func TestServerPreAuthTrackDataNotRead(t *testing.T) {

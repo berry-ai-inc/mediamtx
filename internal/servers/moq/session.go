@@ -29,6 +29,7 @@ import (
 	"github.com/bluenviron/mediamtx/internal/protocols/moq/catalog"
 	"github.com/bluenviron/mediamtx/internal/protocols/moq/conn"
 	"github.com/bluenviron/mediamtx/internal/protocols/moq/controlmessage"
+	moqerrors "github.com/bluenviron/mediamtx/internal/protocols/moq/errors"
 	"github.com/bluenviron/mediamtx/internal/protocols/moq/parameter"
 	"github.com/bluenviron/mediamtx/internal/protocols/moq/property"
 	"github.com/bluenviron/mediamtx/internal/protocols/moq/rawconn"
@@ -38,24 +39,7 @@ import (
 	"github.com/bluenviron/mediamtx/internal/stream"
 )
 
-const (
-	maxCatalogTracks                = 50
-	maxDriftBetweenTracksAndCatalog = 5 * time.Second
-)
-
-func parseCatalog(payload []byte) (*catalog.Catalog, error) {
-	var cat catalog.Catalog
-	err := json.Unmarshal(payload, &cat)
-	if err != nil {
-		return nil, fmt.Errorf("failed to parse catalog JSON: %w", err)
-	}
-
-	if len(cat.Tracks) > maxCatalogTracks {
-		return nil, fmt.Errorf("too many catalog tracks: %d", len(cat.Tracks))
-	}
-
-	return &cat, nil
-}
+const maxDriftBetweenTracksAndCatalog = 5 * time.Second
 
 func findAuthorizationToken(parameters []parameter.Parameter) *parameter.AuthorizationToken {
 	for _, pa := range parameters {
@@ -213,7 +197,11 @@ func (s *session) runInner() error {
 
 	errGroup.Go(func() error {
 		<-errGroupCtx.Done()
-		s.conn.CloseWithError(0, "")
+		if _, ok := errors.AsType[*moqerrors.ProtocolViolationError](context.Cause(errGroupCtx)); ok {
+			s.conn.CloseWithError(moqerrors.ProtocolViolationCode, "")
+		} else {
+			s.conn.CloseWithError(0, "")
+		}
 		return errors.New("terminated")
 	})
 
@@ -225,11 +213,9 @@ func (s *session) runInner() error {
 		return s.runBidiStreamAcceptor(errGroupCtx, errGroup)
 	})
 
-	if s.conn.Version != version.Draft16 {
-		errGroup.Go(func() error {
-			return s.runSetupWriter()
-		})
-	}
+	errGroup.Go(func() error {
+		return s.runSetupWriter()
+	})
 
 	return errGroup.Wait()
 }
@@ -293,10 +279,6 @@ func (s *session) onUniMessage(stream *conn.IncomingUniStream) error {
 
 	switch m := msg.(type) {
 	case *controlmessage.Setup:
-		if s.conn.Version == version.Draft16 {
-			return fmt.Errorf("received SETUP over unidirectional stream with draft-16")
-		}
-
 		err = s.processSetupMessage(m)
 		if err != nil {
 			return err
@@ -368,39 +350,6 @@ func (s *session) runBidiStream(
 	errGroup *errgroup.Group,
 	wstream *conn.ControlStream,
 ) error {
-	if s.conn.Version == version.Draft16 {
-		select {
-		case <-s.setupReceived:
-		default:
-			wstream.SetReadDeadline(time.Now().Add(time.Duration(s.readTimeout))) //nolint:errcheck
-			msg, err := wstream.ReadMessage()
-			if err != nil {
-				return err
-			}
-			wstream.SetReadDeadline(time.Time{}) //nolint:errcheck
-
-			setupMsg, ok := msg.(*controlmessage.ClientSetup)
-			if !ok {
-				return fmt.Errorf("expected CLIENT_SETUP as first message on draft-16 bidirectional stream")
-			}
-
-			err = s.processSetupMessage((*controlmessage.Setup)(setupMsg))
-			if err != nil {
-				return err
-			}
-
-			wstream.SetWriteDeadline(time.Now().Add(time.Duration(s.writeTimeout))) //nolint:errcheck
-			err = wstream.WriteMessage(&controlmessage.ServerSetup{})
-			if err != nil {
-				return err
-			}
-
-			wstream.Drain() //nolint:errcheck
-
-			return fmt.Errorf("SETUP stream closed")
-		}
-	}
-
 	select {
 	case <-s.setupReceived:
 	case <-errGroupCtx.Done():
@@ -441,7 +390,11 @@ func (s *session) getPathNameAndQuery() (string, string) {
 	return s.pathName, s.query
 }
 
-func (s *session) rejectRequest(wstream *conn.ControlStream, code controlmessage.RequestErrorCode, err error) error {
+func (s *session) rejectRequest(
+	wstream *conn.ControlStream,
+	code controlmessage.RequestErrorCode,
+	err error,
+) error {
 	wstream.SetWriteDeadline(time.Now().Add(time.Duration(s.writeTimeout))) //nolint:errcheck
 	if writeErr := wstream.WriteMessage(&controlmessage.RequestError{
 		Code:   code,
@@ -677,14 +630,15 @@ func (s *session) onPublishCatalog(
 
 	select {
 	case payload := <-s.catalogReceived:
-		cat, err := parseCatalog(payload)
+		var cat catalog.Catalog
+		err := cat.Unmarshal(payload)
 		if err != nil {
 			return s.rejectRequest(wstream, controlmessage.RequestErrorCodeUninterested, err)
 		}
 
 		var subStream *stream.SubStream
 
-		medias, writeFuncs, err := moq.ToStream(cat, &subStream)
+		medias, writeFuncs, err := moq.ToStream(&cat, &subStream)
 		if err != nil {
 			return s.rejectRequest(wstream, controlmessage.RequestErrorCodeUninterested, err)
 		}
@@ -762,7 +716,7 @@ func (s *session) onPublishCatalog(
 	}
 
 	var ack controlmessage.Message
-	if s.conn.Version == version.Draft16 || s.conn.Version == version.Draft17 {
+	if s.conn.Version == version.Draft17 {
 		ack = &controlmessage.PublishOk{}
 	} else {
 		ack = &controlmessage.RequestOk{}
@@ -789,7 +743,7 @@ func (s *session) onPublishTrack(wstream *conn.ControlStream) error {
 	s.mutex.Unlock()
 
 	var ack controlmessage.Message
-	if s.conn.Version == version.Draft16 || s.conn.Version == version.Draft17 {
+	if s.conn.Version == version.Draft17 {
 		ack = &controlmessage.PublishOk{}
 	} else {
 		ack = &controlmessage.RequestOk{}
